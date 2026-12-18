@@ -1,7 +1,17 @@
 import type { fabric } from 'fabric';
+import type { MinotLabels } from '../labels';
 
 // Shape types supported by the library
-export type ShapeType = 'rectangle' | 'circle' | 'triangle' | 'line' | 'arrow' | 'text' | 'image';
+export type ShapeType =
+  | 'rectangle'
+  | 'circle'
+  | 'triangle'
+  | 'line'
+  | 'arrow'
+  | 'text'
+  | 'sticky'
+  | 'pen'
+  | 'image';
 
 // Shape property configuration
 export interface ShapeStyles {
@@ -13,7 +23,13 @@ export interface ShapeStyles {
   fontColor?: string;
 }
 
-// Base shape data for serialization
+/** One SVG path command as Fabric stores it, e.g. `['M', 10, 20]` or `['Q', 1, 2, 3, 4]`. */
+export type PathCommand = (string | number)[];
+
+/**
+ * Serialized shape. Plain JSON, so it can live in a Y.Map keyed by `id`.
+ * Never contains URLs: images carry an opaque `imageRef` the host resolves.
+ */
 export interface ShapeData {
   id: string;
   type: ShapeType;
@@ -26,10 +42,26 @@ export interface ShapeData {
   scaleX: number;
   scaleY: number;
   styles: ShapeStyles;
+  /** Stacking order (fractional). Higher is in front. */
+  z?: number;
   // Type-specific data
   text?: string;
+  /** line/arrow: absolute start and end points. */
   points?: { x: number; y: number }[];
-  src?: string;
+  /** pen: path commands in the path's own coordinates. */
+  path?: PathCommand[];
+  /** image: opaque reference passed to `resolveImageUrl`. */
+  imageRef?: string;
+  /** arrow: id of the shape the start point is bound to. */
+  startBinding?: string | null;
+  /** arrow: id of the shape the end point is bound to. */
+  endBinding?: string | null;
+}
+
+/** What changed in one user interaction. `deleted` holds shape ids. */
+export interface ShapeChanges {
+  upserted: ShapeData[];
+  deleted: string[];
 }
 
 // Canvas data for JSON import/export
@@ -44,7 +76,8 @@ export interface CanvasData {
 // Component catalog item for shape picker
 export interface CatalogItem {
   type: ShapeType;
-  label: string;
+  /** Toolbar label. Falls back to `labels[type]`. */
+  label?: string;
   icon?: React.ReactNode;
   defaultStyles?: Partial<ShapeStyles>;
   // Custom factory for complex shapes
@@ -59,7 +92,7 @@ export interface ComponentCatalog {
 // Tool modes for canvas interaction
 export type ToolMode = 'select' | 'pan' | 'draw' | ShapeType;
 
-// Viewport state for zoom/pan
+// Viewport state for zoom/pan. panX/panY are the viewport translation in screen pixels.
 export interface ViewportState {
   zoom: number;
   panX: number;
@@ -74,29 +107,65 @@ export interface GridConfig {
   color: string;
 }
 
-// History action for undo/redo
+// History entry: per-shape state before and after one interaction,
+// JSON of Record<shapeId, ShapeData | null> (null = shape absent).
 export interface HistoryAction {
   type: 'add' | 'remove' | 'modify' | 'batch';
   timestamp: number;
-  before: string; // JSON snapshot
-  after: string;  // JSON snapshot
+  before: string;
+  after: string;
+}
+
+export interface ExportOptions {
+  /** Space around the content, in canvas pixels. Default 16. */
+  padding?: number;
+  /** Background fill. Default white; pass `null` for transparent. */
+  background?: string | null;
+  /** PNG only: pixel ratio. Default 2. */
+  scale?: number;
 }
 
 // Canvas context value
 export interface CanvasContextValue {
   canvas: fabric.Canvas | null;
-  canvasRef: React.RefObject<HTMLCanvasElement>;
+  canvasRef: React.RefObject<HTMLCanvasElement | null>;
   catalog: ComponentCatalog;
-  // Data operations
+  readOnly: boolean;
+  labels: MinotLabels;
+  backgroundColor: string;
+  // Data operations (programmatic: never fire onChange)
   loadData: (data: CanvasData) => void;
   getData: () => CanvasData;
   clearCanvas: () => void;
+  applyRemoteChanges: (changes: ShapeChanges) => void;
+  // User-level operations (fire onChange)
+  addImage: (imageRef: string) => Promise<string | null>;
+  undo: () => void;
+  redo: () => void;
+  duplicateSelection: () => void;
+  deleteSelection: () => void;
+  selectAll: () => void;
+  /** Image tool action; undefined when the host passed no `onRequestImage` (the tool is hidden). */
+  requestImage?: () => void;
+  // Export
+  exportPNG: (options?: ExportOptions) => Promise<Blob>;
+  exportSVG: (options?: ExportOptions) => string;
   // Viewport
   viewport: ViewportState;
   setViewport: (viewport: Partial<ViewportState>) => void;
+  zoomIn: () => void;
+  zoomOut: () => void;
+  resetZoom: () => void;
+  zoomToFit: () => void;
+  /** Zoom keeping a screen point (default: the canvas centre) fixed. */
+  zoomTo: (zoom: number, screenPoint?: { x: number; y: number }) => void;
+  /** Pan by screen pixels. */
+  panBy: (dx: number, dy: number) => void;
   // Grid
   gridConfig: GridConfig;
   setGridConfig: (config: Partial<GridConfig>) => void;
+  /** @internal Whiteboard registers its Fabric canvas here. */
+  registerCanvas: (canvas: fabric.Canvas | null) => void;
 }
 
 // Interaction store state (Zustand)
@@ -118,6 +187,7 @@ export interface InteractionState {
   history: HistoryAction[];
   historyIndex: number;
   pushHistory: (action: HistoryAction) => void;
+  clearHistory: () => void;
   undo: () => HistoryAction | null;
   redo: () => HistoryAction | null;
   canUndo: () => boolean;
@@ -128,22 +198,34 @@ export interface InteractionState {
   setIsPanning: (panning: boolean) => void;
   isDrawing: boolean;
   setIsDrawing: (drawing: boolean) => void;
-
-  // Placement mode
-  placementShape: ShapeType | null;
-  setPlacementShape: (shape: ShapeType | null) => void;
-  isPlacementMode: () => boolean;
 }
 
 // Default styles
 export const DEFAULT_STYLES: ShapeStyles = {
-  borderColor: '#000000',
+  borderColor: '#1e1e1e',
   borderWidth: 2,
-  backgroundColor: '#ffffff',
+  backgroundColor: 'transparent',
   fontFamily: 'Arial',
-  fontSize: 16,
-  fontColor: '#000000',
+  fontSize: 20,
+  fontColor: '#1e1e1e',
 };
+
+/** Every built-in tool. The image tool only shows when the provider has `onRequestImage`. */
+export const DEFAULT_CATALOG: ComponentCatalog = {
+  shapes: [
+    { type: 'rectangle' },
+    { type: 'circle' },
+    { type: 'arrow' },
+    { type: 'line' },
+    { type: 'pen' },
+    { type: 'text' },
+    { type: 'sticky' },
+    { type: 'image' },
+  ],
+};
+
+/** Sticky-note colours offered by the property panel; the first is the default. */
+export const STICKY_COLORS = ['#fff3a3', '#ffd6a5', '#ffc6d9', '#c7f0d0', '#c9e4ff', '#e2d4ff'] as const;
 
 // Default viewport state
 export const DEFAULT_VIEWPORT: ViewportState = {
@@ -152,19 +234,22 @@ export const DEFAULT_VIEWPORT: ViewportState = {
   panY: 0,
 };
 
+export const ZOOM_LIMITS = { min: 0.1, max: 5, step: 1.2 } as const;
+
 // Default grid configuration
 export const DEFAULT_GRID_CONFIG: GridConfig = {
   enabled: false,
   size: 20,
   snapToGrid: false,
-  color: '#e0e0e0',
+  color: '#e5e5e5',
 };
 
 // Selection styling constant
 export const SELECTION_STYLE = {
-  borderColor: '#000000',
-  cornerColor: '#000000',
-  cornerStyle: 'circle' as const,
+  borderColor: '#4f46e5',
+  cornerColor: '#ffffff',
+  cornerStrokeColor: '#4f46e5',
+  cornerStyle: 'rect' as const,
   transparentCorners: false,
 };
 

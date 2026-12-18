@@ -1,72 +1,19 @@
-import { fabric } from 'fabric';
 import type { GridConfig } from '../types';
 
-const GRID_LINE_GROUP_ID = '__grid_lines__';
-
 /**
- * Renders a grid overlay on the canvas
- * Grid lines are non-selectable and always behind other objects
+ * CSS background that draws the grid behind the canvas and follows the viewport.
+ * Native CSS keeps the grid out of exports and lets the host theme it with `--minot-grid-color`.
  */
-export function renderGrid(
-  canvas: fabric.Canvas,
-  config: GridConfig,
-  canvasWidth: number,
-  canvasHeight: number
-): void {
-  // Remove existing grid lines
-  clearGrid(canvas);
-
-  if (!config.enabled) {
-    canvas.renderAll();
-    return;
-  }
-
-  const { size, color } = config;
-  const lines: fabric.Line[] = [];
-
-  // Vertical lines
-  for (let x = 0; x <= canvasWidth; x += size) {
-    const line = new fabric.Line([x, 0, x, canvasHeight], {
-      stroke: color,
-      strokeWidth: 1,
-      selectable: false,
-      evented: false,
-      excludeFromExport: true,
-    });
-    (line as fabric.Line & { gridLine: boolean }).gridLine = true;
-    lines.push(line);
-  }
-
-  // Horizontal lines
-  for (let y = 0; y <= canvasHeight; y += size) {
-    const line = new fabric.Line([0, y, canvasWidth, y], {
-      stroke: color,
-      strokeWidth: 1,
-      selectable: false,
-      evented: false,
-      excludeFromExport: true,
-    });
-    (line as fabric.Line & { gridLine: boolean }).gridLine = true;
-    lines.push(line);
-  }
-
-  // Add all lines and send to back
-  lines.forEach((line) => {
-    canvas.add(line);
-    canvas.sendToBack(line);
-  });
-
-  canvas.renderAll();
-}
-
-/**
- * Removes all grid lines from the canvas
- */
-export function clearGrid(canvas: fabric.Canvas): void {
-  const gridLines = canvas.getObjects().filter(
-    (obj) => (obj as typeof obj & { gridLine?: boolean }).gridLine === true
-  );
-  gridLines.forEach((line) => canvas.remove(line));
+export function gridBackground(config: GridConfig, viewportTransform: number[]): Record<string, string> {
+  if (!config.enabled) return { backgroundImage: 'none' };
+  const zoom = viewportTransform[0];
+  const size = config.size * zoom;
+  const line = `var(--minot-grid-color, ${config.color})`;
+  return {
+    backgroundImage: `linear-gradient(to right, ${line} 1px, transparent 1px), linear-gradient(to bottom, ${line} 1px, transparent 1px)`,
+    backgroundSize: `${size}px ${size}px`,
+    backgroundPosition: `${viewportTransform[4]}px ${viewportTransform[5]}px`,
+  };
 }
 
 /**

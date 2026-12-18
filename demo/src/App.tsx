@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import {
   CanvasProvider,
   Whiteboard,
@@ -6,188 +6,113 @@ import {
   PropertyPanel,
   ViewportControls,
   useCanvas,
-  useInteractionStore,
-  type ComponentCatalog,
-  type CanvasData,
+  DEFAULT_CATALOG,
+  type ShapeChanges,
 } from 'minot';
 
-// Define the shape catalog
-const catalog: ComponentCatalog = {
-  shapes: [
-    { type: 'rectangle', label: 'Rectangle' },
-    { type: 'circle', label: 'Circle' },
-    { type: 'triangle', label: 'Triangle' },
-    { type: 'line', label: 'Line' },
-    { type: 'arrow', label: 'Arrow' },
-    { type: 'text', label: 'Text' },
-  ],
+// Stand-in for a drive: image refs resolve to URLs on demand (the host would return a signed URL).
+const DEMO_IMAGES: Record<string, string> = {
+  'demo-chart': `data:image/svg+xml;utf8,${encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="320" height="200" fill="#eef2ff"/>' +
+      '<rect x="30" y="110" width="40" height="60" fill="#6366f1"/><rect x="100" y="70" width="40" height="100" fill="#6366f1"/>' +
+      '<rect x="170" y="40" width="40" height="130" fill="#6366f1"/><rect x="240" y="90" width="40" height="80" fill="#6366f1"/></svg>'
+  )}`,
 };
+const resolveImageUrl = async (ref: string) => DEMO_IMAGES[ref] ?? '';
+const pickImage = async () => 'demo-chart';
 
-// Grid toggle component
-function GridToggle() {
-  const { gridConfig, setGridConfig } = useCanvas();
+// The "remote" side: a read-only board that mirrors the editor through onChange → applyRemoteChanges,
+// the same path a host takes through a Yjs Y.Map.
+type Mirror = { apply: (c: ShapeChanges) => void };
+
+function MirrorBinder({ mirrorRef }: { mirrorRef: React.MutableRefObject<Mirror | null> }) {
+  const { applyRemoteChanges } = useCanvas();
+  mirrorRef.current = { apply: applyRemoteChanges };
+  return null;
+}
+
+function Actions({ log }: { log: (line: string) => void }) {
+  const { exportPNG, exportSVG, getData, zoomToFit } = useCanvas();
+  // Handy for poking at the board from devtools / e2e.
+  (window as unknown as { minot: object }).minot = { exportPNG, exportSVG, getData };
+
+  const download = (name: string, blob: Blob) => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
 
   return (
-    <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-      <label style={{ display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}>
-        <input
-          type="checkbox"
-          checked={gridConfig.enabled}
-          onChange={(e) => setGridConfig({ enabled: e.target.checked })}
-        />
-        Show Grid
-      </label>
-      <label style={{ display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}>
-        <input
-          type="checkbox"
-          checked={gridConfig.snapToGrid}
-          onChange={(e) => setGridConfig({ snapToGrid: e.target.checked })}
-        />
-        Snap to Grid
-      </label>
+    <div style={{ display: 'flex', gap: 8 }}>
+      <button className="demo" onClick={() => exportPNG().then((b) => download('board.png', b))}>Export PNG</button>
+      <button className="demo" onClick={() => download('board.svg', new Blob([exportSVG()], { type: 'image/svg+xml' }))}>
+        Export SVG
+      </button>
+      <button className="demo" onClick={() => log(`getData: ${getData().shapes.length} shapes`)}>Count</button>
+      <button className="demo" onClick={zoomToFit}>Fit</button>
     </div>
   );
 }
 
-// Data controls component
-function DataControls() {
-  const { getData, loadData, clearCanvas } = useCanvas();
-  const [savedData, setSavedData] = useState<CanvasData | null>(null);
-
-  const handleSave = useCallback(() => {
-    const data = getData();
-    setSavedData(data);
-    console.log('Saved canvas data:', JSON.stringify(data, null, 2));
-    alert('Canvas data saved! Check console for JSON.');
-  }, [getData]);
-
-  const handleLoad = useCallback(() => {
-    if (savedData) {
-      loadData(savedData);
-      alert('Canvas data loaded!');
-    } else {
-      alert('No saved data to load. Save first!');
-    }
-  }, [savedData, loadData]);
-
-  const handleClear = useCallback(() => {
-    if (confirm('Clear the canvas?')) {
-      clearCanvas();
-    }
-  }, [clearCanvas]);
-
-  return (
-    <div style={{ display: 'flex', gap: '8px' }}>
-      <button onClick={handleSave}>Save</button>
-      <button onClick={handleLoad} disabled={!savedData}>Load</button>
-      <button onClick={handleClear}>Clear</button>
-    </div>
-  );
-}
-
-// Status bar showing current tool and selection
-function StatusBar() {
-  const { activeTool, selectedIds, placementShape } = useInteractionStore();
-
-  let status = `Tool: ${activeTool}`;
-  if (placementShape) {
-    status = `Placing: ${placementShape}`;
-  }
-  if (selectedIds.length > 0) {
-    status += ` | Selected: ${selectedIds.length} shape(s)`;
-  }
-
-  return (
-    <div style={{
-      padding: '8px 12px',
-      backgroundColor: '#333',
-      color: '#fff',
-      fontSize: '12px',
-      fontFamily: 'monospace',
-    }}>
-      {status}
-    </div>
-  );
-}
-
-// Main app layout
-function AppContent() {
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
-      {/* Header */}
-      <header style={{
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        padding: '12px 16px',
-        backgroundColor: '#fff',
-        borderBottom: '1px solid #e0e0e0',
-      }}>
-        <h1 style={{ fontSize: '20px', fontWeight: 600 }}>Minot Demo</h1>
-        <div style={{ display: 'flex', gap: '16px', alignItems: 'center' }}>
-          <GridToggle />
-          <DataControls />
-        </div>
-      </header>
-
-      {/* Main content */}
-      <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
-        {/* Left sidebar - Toolbar */}
-        <aside style={{
-          width: '60px',
-          backgroundColor: '#fff',
-          borderRight: '1px solid #e0e0e0',
-          padding: '12px 8px',
-        }}>
-          <Toolbar orientation="vertical" />
-        </aside>
-
-        {/* Canvas area */}
-        <main style={{
-          flex: 1,
-          display: 'flex',
-          justifyContent: 'center',
-          alignItems: 'center',
-          padding: '20px',
-          overflow: 'auto',
-          backgroundColor: '#e8e8e8',
-        }}>
-          <Whiteboard
-            style={{
-              boxShadow: '0 2px 8px rgba(0,0,0,0.15)',
-            }}
-          />
-        </main>
-
-        {/* Right sidebar - Property Panel */}
-        <aside style={{
-          width: '220px',
-          backgroundColor: '#fff',
-          borderLeft: '1px solid #e0e0e0',
-          padding: '12px',
-          overflowY: 'auto',
-        }}>
-          <PropertyPanel />
-          <div style={{ marginTop: '16px', paddingTop: '16px', borderTop: '1px solid #e0e0e0' }}>
-            <ViewportControls />
-          </div>
-        </aside>
-      </div>
-
-      {/* Status bar */}
-      <StatusBar />
-    </div>
-  );
-}
-
-// App with provider
 export default function App() {
+  const [dark, setDark] = useState(false);
+  const [lines, setLines] = useState<string[]>([]);
+  const mirrorRef = useRef<Mirror | null>(null);
+
+  const log = useCallback((line: string) => setLines((prev) => [line, ...prev].slice(0, 12)), []);
+
+  const onChange = useCallback(
+    (changes: ShapeChanges) => {
+      const ups = changes.upserted.map((s) => `${s.type}:${s.id.slice(0, 6)}`).join(', ');
+      log(`onChange ↑${changes.upserted.length} ✕${changes.deleted.length} ${ups}`);
+      mirrorRef.current?.apply(changes);
+    },
+    [log]
+  );
+
   return (
-    <CanvasProvider
-      catalog={catalog}
-      initialGridConfig={{ enabled: true, snapToGrid: false }}
-    >
-      <AppContent />
-    </CanvasProvider>
+    <div className={dark ? 'dark' : undefined} style={{ display: 'flex', flexDirection: 'column', height: '100%', background: 'var(--demo-bg)', color: 'var(--demo-text)' }}>
+      <CanvasProvider
+        catalog={DEFAULT_CATALOG}
+        initialGridConfig={{ enabled: true }}
+        onChange={onChange}
+        resolveImageUrl={resolveImageUrl}
+        onRequestImage={pickImage}
+      >
+        <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, padding: '10px 16px', borderBottom: '1px solid var(--demo-border)', background: 'var(--demo-surface)' }}>
+          <h1 style={{ fontSize: 18, fontWeight: 600 }}>Minot 0.2 demo</h1>
+          <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+            <Actions log={log} />
+            <button className="demo" onClick={() => setDark((d) => !d)}>{dark ? 'Light' : 'Dark'}</button>
+          </div>
+        </header>
+
+        <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
+          <main style={{ position: 'relative', flex: 1, minWidth: 0 }}>
+            <Whiteboard />
+            <div style={{ position: 'absolute', top: 12, left: '50%', transform: 'translateX(-50%)' }}>
+              <Toolbar />
+            </div>
+            <div style={{ position: 'absolute', bottom: 12, left: 12 }}>
+              <ViewportControls />
+            </div>
+          </main>
+
+          <aside style={{ width: 300, display: 'flex', flexDirection: 'column', gap: 12, padding: 12, borderLeft: '1px solid var(--demo-border)', background: 'var(--demo-surface)' }}>
+            <PropertyPanel />
+            <div style={{ fontSize: 12, fontWeight: 600 }}>Read-only mirror (onChange → applyRemoteChanges)</div>
+            <div style={{ height: 200, border: '1px solid var(--demo-border)', borderRadius: 8, overflow: 'hidden' }}>
+              <CanvasProvider catalog={DEFAULT_CATALOG} readOnly resolveImageUrl={resolveImageUrl} initialViewport={{ zoom: 0.25 }}>
+                <MirrorBinder mirrorRef={mirrorRef} />
+                <Whiteboard />
+              </CanvasProvider>
+            </div>
+            <pre data-testid="change-log" style={{ fontSize: 11, whiteSpace: 'pre-wrap', overflow: 'auto', flex: 1 }}>{lines.join('\n')}</pre>
+          </aside>
+        </div>
+      </CanvasProvider>
+    </div>
   );
 }

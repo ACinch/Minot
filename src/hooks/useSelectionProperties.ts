@@ -1,9 +1,9 @@
 import { useEffect, useState, useCallback } from 'react';
 import { fabric } from 'fabric';
-import { useCanvas } from '../context/CanvasContext';
 import { useInteractionStore } from '../store/interactionStore';
-import type { ShapeStyles } from '../types';
+import type { ShapeStyles, ShapeType } from '../types';
 import { DEFAULT_STYLES } from '../types';
+import { applyStyles, extractStyles, getShapeType } from '../shapes/serialization';
 
 export interface SelectionProperties {
   borderColor: string | 'mixed';
@@ -14,217 +14,97 @@ export interface SelectionProperties {
   fontColor: string | 'mixed';
   hasSelection: boolean;
   hasTextSelection: boolean;
+  /** Selection includes a shape with an outline (not only text/notes/images). */
+  hasOutlineSelection: boolean;
+  hasStickySelection: boolean;
 }
 
-const DEFAULT_SELECTION_PROPERTIES: SelectionProperties = {
-  borderColor: DEFAULT_STYLES.borderColor,
-  borderWidth: DEFAULT_STYLES.borderWidth,
-  backgroundColor: DEFAULT_STYLES.backgroundColor,
-  fontFamily: DEFAULT_STYLES.fontFamily || 'Arial',
-  fontSize: DEFAULT_STYLES.fontSize || 16,
-  fontColor: DEFAULT_STYLES.fontColor || '#000000',
-  hasSelection: false,
-  hasTextSelection: false,
-};
+const TEXT_TYPES: ShapeType[] = ['text', 'sticky'];
+const OUTLINE_TYPES: ShapeType[] = ['rectangle', 'circle', 'triangle', 'line', 'arrow', 'pen'];
 
-/**
- * Gets a property value from multiple objects, returning 'mixed' if values differ
- */
-function getPropertyValue<T>(objects: fabric.Object[], getter: (obj: fabric.Object) => T): T | 'mixed' {
-  if (objects.length === 0) return 'mixed';
+function same<T>(values: T[]): T | 'mixed' {
+  return values.every((v) => v === values[0]) ? values[0] : 'mixed';
+}
 
-  const firstValue = getter(objects[0]);
-  const allSame = objects.every((obj) => getter(obj) === firstValue);
-
-  return allSame ? firstValue : 'mixed';
+function selectedObjects(canvas: fabric.Canvas | null): fabric.Object[] {
+  const active = canvas?.getActiveObject();
+  if (!active) return [];
+  return active instanceof fabric.ActiveSelection ? active.getObjects() : [active];
 }
 
 /**
- * Hook to read and update properties of selected shapes
+ * Hook to read and update properties of selected shapes. With nothing selected it edits the
+ * styles used for the next new shape.
  */
 export function useSelectionProperties(canvas: fabric.Canvas | null) {
   const { selectedIds, currentStyles, setCurrentStyles } = useInteractionStore();
-  const [properties, setProperties] = useState<SelectionProperties>(DEFAULT_SELECTION_PROPERTIES);
+  const [version, setVersion] = useState(0);
+  const [properties, setProperties] = useState<SelectionProperties>(() => fromStyles(currentStyles));
 
-  // Read properties from selection
   useEffect(() => {
-    if (!canvas) {
-      setProperties({ ...DEFAULT_SELECTION_PROPERTIES, ...currentStyles });
+    const objects = selectedObjects(canvas);
+    if (objects.length === 0) {
+      setProperties(fromStyles(currentStyles));
       return;
     }
-
-    const activeObject = canvas.getActiveObject();
-    if (!activeObject) {
-      setProperties({
-        ...DEFAULT_SELECTION_PROPERTIES,
-        borderColor: currentStyles.borderColor,
-        borderWidth: currentStyles.borderWidth,
-        backgroundColor: currentStyles.backgroundColor,
-        fontFamily: currentStyles.fontFamily || 'Arial',
-        fontSize: currentStyles.fontSize || 16,
-        fontColor: currentStyles.fontColor || '#000000',
-        hasSelection: false,
-        hasTextSelection: false,
-      });
-      return;
-    }
-
-    let objects: fabric.Object[];
-    if (activeObject instanceof fabric.ActiveSelection) {
-      objects = activeObject.getObjects();
-    } else {
-      objects = [activeObject];
-    }
-
-    const hasTextSelection = objects.some((obj) => obj instanceof fabric.IText);
-
+    const types = objects.map((o) => getShapeType(o));
+    const styles = objects.map((o, i) => extractStyles(o, types[i]));
+    const outline = styles.filter((_, i) => OUTLINE_TYPES.includes(types[i]));
+    const text = styles.filter((_, i) => TEXT_TYPES.includes(types[i]));
+    const fills = styles.filter((_, i) => types[i] !== 'line' && types[i] !== 'arrow' && types[i] !== 'pen' && types[i] !== 'text');
     setProperties({
-      borderColor: getPropertyValue(objects, (obj) => obj.stroke as string) || DEFAULT_STYLES.borderColor,
-      borderWidth: getPropertyValue(objects, (obj) => obj.strokeWidth) ?? DEFAULT_STYLES.borderWidth,
-      backgroundColor: getPropertyValue(objects, (obj) => obj.fill as string) || DEFAULT_STYLES.backgroundColor,
-      fontFamily: hasTextSelection
-        ? getPropertyValue(
-            objects.filter((obj) => obj instanceof fabric.IText),
-            (obj) => (obj as fabric.IText).fontFamily
-          ) || 'Arial'
-        : currentStyles.fontFamily || 'Arial',
-      fontSize: hasTextSelection
-        ? getPropertyValue(
-            objects.filter((obj) => obj instanceof fabric.IText),
-            (obj) => (obj as fabric.IText).fontSize
-          ) ?? 16
-        : currentStyles.fontSize || 16,
-      fontColor: hasTextSelection
-        ? getPropertyValue(
-            objects.filter((obj) => obj instanceof fabric.IText),
-            (obj) => (obj as fabric.IText).fill as string
-          ) || '#000000'
-        : currentStyles.fontColor || '#000000',
+      borderColor: outline.length ? same(outline.map((s) => s.borderColor)) : currentStyles.borderColor,
+      borderWidth: outline.length ? same(outline.map((s) => s.borderWidth)) : currentStyles.borderWidth,
+      backgroundColor: fills.length ? same(fills.map((s) => s.backgroundColor)) : currentStyles.backgroundColor,
+      fontFamily: text.length ? same(text.map((s) => s.fontFamily ?? 'Arial')) : currentStyles.fontFamily ?? 'Arial',
+      fontSize: text.length ? same(text.map((s) => s.fontSize ?? 20)) : currentStyles.fontSize ?? 20,
+      fontColor: text.length ? same(text.map((s) => s.fontColor ?? '#000000')) : currentStyles.fontColor ?? '#000000',
       hasSelection: true,
-      hasTextSelection,
+      hasTextSelection: text.length > 0,
+      hasOutlineSelection: outline.length > 0,
+      hasStickySelection: types.includes('sticky'),
     });
-  }, [canvas, selectedIds, currentStyles]);
+  }, [canvas, selectedIds, currentStyles, version]);
 
-  // Update border color
-  const setBorderColor = useCallback((color: string) => {
-    setCurrentStyles({ borderColor: color });
-
-    if (!canvas) return;
-    const activeObject = canvas.getActiveObject();
-    if (!activeObject) return;
-
-    if (activeObject instanceof fabric.ActiveSelection) {
-      activeObject.forEachObject((obj) => obj.set('stroke', color));
-    } else {
-      activeObject.set('stroke', color);
-    }
-    canvas.renderAll();
-  }, [canvas, setCurrentStyles]);
-
-  // Update border width
-  const setBorderWidth = useCallback((width: number) => {
-    setCurrentStyles({ borderWidth: width });
-
-    if (!canvas) return;
-    const activeObject = canvas.getActiveObject();
-    if (!activeObject) return;
-
-    if (activeObject instanceof fabric.ActiveSelection) {
-      activeObject.forEachObject((obj) => obj.set('strokeWidth', width));
-    } else {
-      activeObject.set('strokeWidth', width);
-    }
-    canvas.renderAll();
-  }, [canvas, setCurrentStyles]);
-
-  // Update background color
-  const setBackgroundColor = useCallback((color: string) => {
-    setCurrentStyles({ backgroundColor: color });
-
-    if (!canvas) return;
-    const activeObject = canvas.getActiveObject();
-    if (!activeObject) return;
-
-    if (activeObject instanceof fabric.ActiveSelection) {
-      activeObject.forEachObject((obj) => {
-        // Don't set fill on lines
-        if (!(obj instanceof fabric.IText)) {
-          obj.set('fill', color);
-        }
+  const update = useCallback(
+    (styles: Partial<ShapeStyles>) => {
+      const objects = selectedObjects(canvas);
+      if (objects.length === 0) {
+        setCurrentStyles(styles);
+        return;
+      }
+      objects.forEach((obj) => {
+        applyStyles(obj, styles);
+        canvas!.fire('object:modified', { target: obj });
       });
-    } else if (!(activeObject instanceof fabric.IText)) {
-      activeObject.set('fill', color);
-    }
-    canvas.renderAll();
-  }, [canvas, setCurrentStyles]);
-
-  // Update font family
-  const setFontFamily = useCallback((font: string) => {
-    setCurrentStyles({ fontFamily: font });
-
-    if (!canvas) return;
-    const activeObject = canvas.getActiveObject();
-    if (!activeObject) return;
-
-    if (activeObject instanceof fabric.ActiveSelection) {
-      activeObject.forEachObject((obj) => {
-        if (obj instanceof fabric.IText) {
-          obj.set('fontFamily', font);
-        }
-      });
-    } else if (activeObject instanceof fabric.IText) {
-      activeObject.set('fontFamily', font);
-    }
-    canvas.renderAll();
-  }, [canvas, setCurrentStyles]);
-
-  // Update font size
-  const setFontSize = useCallback((size: number) => {
-    setCurrentStyles({ fontSize: size });
-
-    if (!canvas) return;
-    const activeObject = canvas.getActiveObject();
-    if (!activeObject) return;
-
-    if (activeObject instanceof fabric.ActiveSelection) {
-      activeObject.forEachObject((obj) => {
-        if (obj instanceof fabric.IText) {
-          obj.set('fontSize', size);
-        }
-      });
-    } else if (activeObject instanceof fabric.IText) {
-      activeObject.set('fontSize', size);
-    }
-    canvas.renderAll();
-  }, [canvas, setCurrentStyles]);
-
-  // Update font color
-  const setFontColor = useCallback((color: string) => {
-    setCurrentStyles({ fontColor: color });
-
-    if (!canvas) return;
-    const activeObject = canvas.getActiveObject();
-    if (!activeObject) return;
-
-    if (activeObject instanceof fabric.ActiveSelection) {
-      activeObject.forEachObject((obj) => {
-        if (obj instanceof fabric.IText) {
-          obj.set('fill', color);
-        }
-      });
-    } else if (activeObject instanceof fabric.IText) {
-      activeObject.set('fill', color);
-    }
-    canvas.renderAll();
-  }, [canvas, setCurrentStyles]);
+      canvas!.requestRenderAll();
+      setVersion((v) => v + 1);
+    },
+    [canvas, setCurrentStyles]
+  );
 
   return {
     properties,
-    setBorderColor,
-    setBorderWidth,
-    setBackgroundColor,
-    setFontFamily,
-    setFontSize,
-    setFontColor,
+    setBorderColor: useCallback((borderColor: string) => update({ borderColor }), [update]),
+    setBorderWidth: useCallback((borderWidth: number) => update({ borderWidth }), [update]),
+    setBackgroundColor: useCallback((backgroundColor: string) => update({ backgroundColor }), [update]),
+    setFontFamily: useCallback((fontFamily: string) => update({ fontFamily }), [update]),
+    setFontSize: useCallback((fontSize: number) => update({ fontSize }), [update]),
+    setFontColor: useCallback((fontColor: string) => update({ fontColor }), [update]),
+  };
+}
+
+function fromStyles(s: ShapeStyles): SelectionProperties {
+  return {
+    borderColor: s.borderColor,
+    borderWidth: s.borderWidth,
+    backgroundColor: s.backgroundColor,
+    fontFamily: s.fontFamily ?? DEFAULT_STYLES.fontFamily!,
+    fontSize: s.fontSize ?? DEFAULT_STYLES.fontSize!,
+    fontColor: s.fontColor ?? DEFAULT_STYLES.fontColor!,
+    hasSelection: false,
+    hasTextSelection: false,
+    hasOutlineSelection: false,
+    hasStickySelection: false,
   };
 }
