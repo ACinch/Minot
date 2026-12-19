@@ -136,6 +136,7 @@ CSS custom properties, set on any ancestor:
 | `--minot-canvas-bg` | `backgroundColor` prop (`#ffffff`) | Board background |
 | `--minot-grid-color` | `#e5e5e5` | Grid lines (grid is a CSS background, never exported) |
 | `--minot-canvas-filter` | `none` | Filter on the drawing. Dark mode: `invert(93%) hue-rotate(180deg)` keeps stored colours light and exports unchanged |
+| `--minot-image-filter` | `none` | The inverse of the canvas filter, applied to images only so photos keep their colours, e.g. `hue-rotate(180deg) invert(100%)` |
 | `--toolbar-*` | | `bg`, `color`, `border`, `radius`, `gap`, `padding`, `button-size`, `button-color`, `button-bg`, `button-border-color`, `button-radius`, `button-active-bg`, `button-active-border`, `button-active-color`, `divider-color` |
 | `--panel-*` | | `bg`, `color`, `border`, `radius`, `title-color`, `label-color`, `input-bg`, `input-color`, `input-border`, `accent` |
 

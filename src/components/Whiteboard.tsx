@@ -10,6 +10,24 @@ import { useInteractionStore } from '../store/interactionStore';
 import { SELECTION_STYLE } from '../types';
 import { gridBackground } from '../utils/grid';
 
+/**
+ * Images are drawn into the same canvas as the shapes, so `--minot-canvas-filter` would recolour photos too.
+ * `--minot-image-filter` is a counter-filter applied while an image is drawn on the live canvas only
+ * (keyed by canvas element, so exports to another canvas are untouched).
+ * ponytail: needs CanvasRenderingContext2D.filter; browsers without it (Safari before 18) still show
+ * filtered images. Upgrade path: a Fabric ColorMatrix filter per image.
+ */
+const imageFilters = new WeakMap<HTMLCanvasElement, string>();
+const renderImage = fabric.Image.prototype.render;
+fabric.Image.prototype.render = function (this: fabric.Image, ctx: CanvasRenderingContext2D) {
+  const filter = imageFilters.get(ctx.canvas);
+  if (!filter) return renderImage.call(this, ctx);
+  ctx.save();
+  ctx.filter = filter;
+  renderImage.call(this, ctx);
+  ctx.restore();
+};
+
 export interface WhiteboardProps {
   className?: string;
   style?: React.CSSProperties;
@@ -24,6 +42,8 @@ export interface WhiteboardProps {
  * - `--minot-grid-color`: grid lines
  * - `--minot-canvas-filter`: filter applied to the drawing, e.g. `invert(93%) hue-rotate(180deg)` for
  *   dark mode, so stored colours stay light-mode colours and exports don't change.
+ * - `--minot-image-filter`: the inverse of that filter, applied to images only so photos keep their colours,
+ *   e.g. `hue-rotate(180deg) invert(100%)`.
  */
 export function Whiteboard({ className, style, onReady }: WhiteboardProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -57,6 +77,16 @@ export function Whiteboard({ className, style, onReady }: WhiteboardProps) {
       selectionLineWidth: 1,
     });
 
+    // Read the counter-filter on every theme change (a class or data attribute on any ancestor).
+    const readImageFilter = () => {
+      const value = getComputedStyle(container).getPropertyValue('--minot-image-filter').trim();
+      imageFilters.set(canvas.getElement(), value && value !== 'none' ? value : '');
+      canvas.requestRenderAll();
+    };
+    readImageFilter();
+    const themeObserver = new MutationObserver(readImageFilter);
+    themeObserver.observe(document.documentElement, { attributes: true, subtree: true, attributeFilter: ['class', 'data-theme', 'data-wb-theme'] });
+
     const paintGrid = () => {
       Object.assign(container.style, gridBackground(gridRef.current, canvas.viewportTransform ?? [1, 0, 0, 1, 0, 0]));
     };
@@ -74,6 +104,7 @@ export function Whiteboard({ className, style, onReady }: WhiteboardProps) {
     onReadyRef.current?.(canvas);
 
     return () => {
+      themeObserver.disconnect();
       resize.disconnect();
       registerCanvas(null);
       setFabricCanvas(null);

@@ -6,6 +6,7 @@ Built for ACinch Drive whiteboards. Plan: `docs/plans/2026-10-15-acinch-whiteboa
 
 ### Added
 
+- `--minot-image-filter`: a counter-filter for images, so a dark-mode `--minot-canvas-filter` does not recolour photos (needs `CanvasRenderingContext2D.filter`).
 - Controller (`src/core/controller.ts`): the host-facing logic in plain TypeScript around one `fabric.Canvas`, testable without React.
 - Change tracking: `onChange` receives `{ upserted, deleted }` once per interaction (debounced, `changeDebounceMs`); `applyRemoteChanges` applies another client's changes without emitting.
 - Shapes: sticky note, pen (free drawing), arrow with shape bindings that follow the bound shape, image by `imageRef` with a host `resolveImageUrl`.
