@@ -1,9 +1,10 @@
 import { create } from 'zustand';
-import type { InteractionState, HistoryAction, ShapeStyles, ToolMode, ShapeType } from '../types';
+import type { InteractionState, HistoryAction, ShapeStyles, ToolMode } from '../types';
 import { DEFAULT_STYLES } from '../types';
 
-const MAX_HISTORY_SIZE = 50;
+const MAX_HISTORY_SIZE = 100;
 
+// ponytail: one global store, so two whiteboards on a page share tool/selection/history. Make it per-provider if that's ever needed.
 export const useInteractionStore = create<InteractionState>((set, get) => ({
   // Current tool
   activeTool: 'select',
@@ -28,23 +29,13 @@ export const useInteractionStore = create<InteractionState>((set, get) => ({
   pushHistory: (action: HistoryAction) =>
     set((state) => {
       // Remove any redo history when new action is pushed
-      const newHistory = state.history.slice(0, state.historyIndex + 1);
-      newHistory.push(action);
-
-      // Limit history size
-      if (newHistory.length > MAX_HISTORY_SIZE) {
-        newHistory.shift();
-        return {
-          history: newHistory,
-          historyIndex: newHistory.length - 1,
-        };
-      }
-
-      return {
-        history: newHistory,
-        historyIndex: newHistory.length - 1,
-      };
+      const history = state.history.slice(0, state.historyIndex + 1);
+      history.push(action);
+      if (history.length > MAX_HISTORY_SIZE) history.shift();
+      return { history, historyIndex: history.length - 1 };
     }),
+
+  clearHistory: () => set({ history: [], historyIndex: -1 }),
 
   undo: () => {
     const state = get();
@@ -73,13 +64,4 @@ export const useInteractionStore = create<InteractionState>((set, get) => ({
   setIsPanning: (panning: boolean) => set({ isPanning: panning }),
   isDrawing: false,
   setIsDrawing: (drawing: boolean) => set({ isDrawing: drawing }),
-
-  // Placement mode
-  placementShape: null,
-  setPlacementShape: (shape: ShapeType | null) => set({
-    placementShape: shape,
-    // When entering placement mode, set tool to the shape type
-    activeTool: shape || 'select',
-  }),
-  isPlacementMode: () => get().placementShape !== null,
 }));

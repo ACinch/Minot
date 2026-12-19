@@ -1,15 +1,32 @@
-import { useEffect, useRef, useCallback, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { fabric } from 'fabric';
 import { useCanvas } from '../context/CanvasContext';
 import { useCanvasEvents } from '../hooks/useCanvasEvents';
-import { usePlacementMode } from '../hooks/usePlacementMode';
 import { useShapeInteractions } from '../hooks/useShapeInteractions';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
-import { useDrawingMode } from '../hooks/useDrawingMode';
+import { useCreationTools } from '../hooks/useCreationTools';
+import { useViewportGestures } from '../hooks/useViewportGestures';
 import { useInteractionStore } from '../store/interactionStore';
 import { SELECTION_STYLE } from '../types';
-import { renderGrid } from '../utils/grid';
-import { expandCanvasIfNeeded } from '../utils/infiniteCanvas';
+import { gridBackground } from '../utils/grid';
+
+/**
+ * Images are drawn into the same canvas as the shapes, so `--minot-canvas-filter` would recolour photos too.
+ * `--minot-image-filter` is a counter-filter applied while an image is drawn on the live canvas only
+ * (keyed by canvas element, so exports to another canvas are untouched).
+ * ponytail: needs CanvasRenderingContext2D.filter; browsers without it (Safari before 18) still show
+ * filtered images. Upgrade path: a Fabric ColorMatrix filter per image.
+ */
+const imageFilters = new WeakMap<HTMLCanvasElement, string>();
+const renderImage = fabric.Image.prototype.render;
+fabric.Image.prototype.render = function (this: fabric.Image, ctx: CanvasRenderingContext2D) {
+  const filter = imageFilters.get(ctx.canvas);
+  if (!filter) return renderImage.call(this, ctx);
+  ctx.save();
+  ctx.filter = filter;
+  renderImage.call(this, ctx);
+  ctx.restore();
+};
 
 export interface WhiteboardProps {
   className?: string;
@@ -17,127 +34,132 @@ export interface WhiteboardProps {
   onReady?: (canvas: fabric.Canvas) => void;
 }
 
-export function Whiteboard({
-  className,
-  style,
-  onReady,
-}: WhiteboardProps) {
-  const canvasElementRef = useRef<HTMLCanvasElement>(null);
-  const fabricCanvasRef = useRef<fabric.Canvas | null>(null);
+/**
+ * The board. Fills its parent (give the parent a size) and is infinite: pan and zoom move the view.
+ *
+ * Theming (CSS custom properties, set them on any ancestor):
+ * - `--minot-canvas-bg`: board background
+ * - `--minot-grid-color`: grid lines
+ * - `--minot-canvas-filter`: filter applied to the drawing, e.g. `invert(93%) hue-rotate(180deg)` for
+ *   dark mode, so stored colours stay light-mode colours and exports don't change.
+ * - `--minot-image-filter`: the inverse of that filter, applied to images only so photos keep their colours,
+ *   e.g. `hue-rotate(180deg) invert(100%)`.
+ */
+export function Whiteboard({ className, style, onReady }: WhiteboardProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const canvasElementRef = useRef<HTMLCanvasElement>(null);
   const [fabricCanvas, setFabricCanvas] = useState<fabric.Canvas | null>(null);
-  const { canvasRef, viewport, gridConfig } = useCanvas();
-  const { placementShape, activeTool } = useInteractionStore();
+  const { canvasRef, registerCanvas, gridConfig, readOnly, backgroundColor } = useCanvas();
+  const activeTool = useInteractionStore((s) => s.activeTool);
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
+  const gridRef = useRef(gridConfig);
+  gridRef.current = gridConfig;
 
-  // Initialize Fabric.js canvas
+  // Create the Fabric canvas once and hand it to the provider.
   useEffect(() => {
-    if (!canvasElementRef.current || fabricCanvasRef.current) return;
+    const element = canvasElementRef.current;
+    const container = containerRef.current;
+    if (!element || !container) return;
 
-    const fabricCanvas = new fabric.Canvas(canvasElementRef.current, {
-      width: 800,
-      height: 600,
-      backgroundColor: '#f5f5f5',
+    const canvas = new fabric.Canvas(element, {
+      width: container.clientWidth || 800,
+      height: container.clientHeight || 600,
+      backgroundColor: '',
       selection: true,
       preserveObjectStacking: true,
-      // Selection styling
+      uniformScaling: false,
+      fireMiddleClick: true,
+      stopContextMenu: true,
+      targetFindTolerance: 6,
+      selectionColor: 'rgba(79, 70, 229, 0.08)',
       selectionBorderColor: SELECTION_STYLE.borderColor,
-      selectionColor: 'rgba(0, 0, 0, 0.1)',
+      selectionLineWidth: 1,
     });
 
-    // Set default object controls styling
-    fabricCanvas.getObjects().forEach((obj) => {
-      obj.set({
-        borderColor: SELECTION_STYLE.borderColor,
-        cornerColor: SELECTION_STYLE.cornerColor,
-        cornerStyle: SELECTION_STYLE.cornerStyle,
-        transparentCorners: SELECTION_STYLE.transparentCorners,
-      });
+    // Read the counter-filter on every theme change (a class or data attribute on any ancestor).
+    const readImageFilter = () => {
+      const value = getComputedStyle(container).getPropertyValue('--minot-image-filter').trim();
+      imageFilters.set(canvas.getElement(), value && value !== 'none' ? value : '');
+      canvas.requestRenderAll();
+    };
+    readImageFilter();
+    const themeObserver = new MutationObserver(readImageFilter);
+    themeObserver.observe(document.documentElement, { attributes: true, subtree: true, attributeFilter: ['class', 'data-theme', 'data-wb-theme'] });
+
+    const paintGrid = () => {
+      Object.assign(container.style, gridBackground(gridRef.current, canvas.viewportTransform ?? [1, 0, 0, 1, 0, 0]));
+    };
+    canvas.on('after:render', paintGrid);
+
+    const resize = new (globalThis.ResizeObserver ?? class { observe() {} disconnect() {} })(() => {
+      if (!container.clientWidth || !container.clientHeight) return;
+      canvas.setDimensions({ width: container.clientWidth, height: container.clientHeight });
     });
+    resize.observe(container);
 
-    fabricCanvasRef.current = fabricCanvas;
-    setFabricCanvas(fabricCanvas);
-
-    // Store reference for context access
-    if (canvasRef && 'current' in canvasRef) {
-      (canvasRef as React.MutableRefObject<HTMLCanvasElement | null>).current =
-        canvasElementRef.current;
-    }
-
-    // Handle object added - apply selection style and check for canvas expansion
-    fabricCanvas.on('object:added', (e) => {
-      if (e.target) {
-        e.target.set({
-          borderColor: SELECTION_STYLE.borderColor,
-          cornerColor: SELECTION_STYLE.cornerColor,
-          cornerStyle: SELECTION_STYLE.cornerStyle,
-          transparentCorners: SELECTION_STYLE.transparentCorners,
-        });
-      }
-      expandCanvasIfNeeded(fabricCanvas);
-    });
-
-    // Handle object modified - check for canvas expansion
-    fabricCanvas.on('object:modified', () => {
-      expandCanvasIfNeeded(fabricCanvas);
-    });
-
-    if (onReady) {
-      onReady(fabricCanvas);
-    }
+    (canvasRef as React.MutableRefObject<HTMLCanvasElement | null>).current = element;
+    registerCanvas(canvas);
+    setFabricCanvas(canvas);
+    onReadyRef.current?.(canvas);
 
     return () => {
-      fabricCanvas.dispose();
-      fabricCanvasRef.current = null;
+      themeObserver.disconnect();
+      resize.disconnect();
+      registerCanvas(null);
       setFabricCanvas(null);
+      canvas.dispose();
     };
-  }, [onReady, canvasRef]);
+  }, [canvasRef, registerCanvas]);
 
-  // Apply viewport changes (zoom and pan)
   useEffect(() => {
-    const canvas = fabricCanvasRef.current;
-    if (!canvas) return;
+    if (fabricCanvas && containerRef.current) {
+      Object.assign(containerRef.current.style, gridBackground(gridConfig, fabricCanvas.viewportTransform ?? [1, 0, 0, 1, 0, 0]));
+    }
+  }, [fabricCanvas, gridConfig]);
 
-    canvas.setZoom(viewport.zoom);
-    canvas.absolutePan({ x: -viewport.panX, y: -viewport.panY });
-    canvas.renderAll();
-  }, [viewport]);
-
-  // Apply grid changes
-  useEffect(() => {
-    const canvas = fabricCanvasRef.current;
-    if (!canvas) return;
-
-    renderGrid(canvas, gridConfig, canvas.getWidth(), canvas.getHeight());
-  }, [gridConfig]);
-
-  // Set up canvas event handlers
+  const { panActive, dragging } = useViewportGestures(fabricCanvas, readOnly || activeTool === 'pan');
   useCanvasEvents();
-
-  // Handle placement mode (ghost shape preview)
-  usePlacementMode(fabricCanvas);
-
-  // Configure shape interactions (no rotation, snap-to-grid, min size)
   useShapeInteractions(fabricCanvas);
-
-  // Handle keyboard shortcuts (delete, duplicate, nudge, undo/redo)
   useKeyboardShortcuts(fabricCanvas);
+  useCreationTools(fabricCanvas, panActive);
 
-  // Handle drawing mode (click-drag for lines/arrows)
-  const { isLineMode } = useDrawingMode(fabricCanvas);
+  // What a pointer press does: select/move, draw, or pan.
+  useEffect(() => {
+    const canvas = fabricCanvas;
+    if (!canvas) return;
+    const selecting = !panActive && activeTool === 'select';
+    canvas.selection = selecting;
+    canvas.skipTargetFind = !selecting;
+    canvas.isDrawingMode = !panActive && !readOnly && activeTool === 'pen';
+    canvas.defaultCursor = panActive ? (dragging ? 'grabbing' : 'grab') : selecting ? 'default' : 'crosshair';
+    canvas.hoverCursor = selecting ? 'move' : canvas.defaultCursor;
+    canvas.setCursor(canvas.defaultCursor);
+    if (readOnly || (activeTool !== 'select' && !panActive)) {
+      canvas.discardActiveObject();
+      canvas.requestRenderAll();
+    }
+  }, [fabricCanvas, activeTool, panActive, dragging, readOnly]);
 
   return (
     <div
       ref={containerRef}
       className={className}
+      data-minot-whiteboard=""
       style={{
-        display: 'inline-block',
-        overflow: 'auto',
-        border: '1px solid #ccc',
-        cursor: placementShape ? 'crosshair' : isLineMode ? 'crosshair' : undefined,
+        position: 'relative',
+        width: '100%',
+        height: '100%',
+        minHeight: 0,
+        overflow: 'hidden',
+        backgroundColor: `var(--minot-canvas-bg, ${backgroundColor})`,
+        touchAction: 'none',
         ...style,
       }}
     >
-      <canvas ref={canvasElementRef} />
+      <div style={{ position: 'absolute', inset: 0, filter: 'var(--minot-canvas-filter, none)' }}>
+        <canvas ref={canvasElementRef} />
+      </div>
     </div>
   );
 }

@@ -1,178 +1,128 @@
-import { useEffect, useCallback } from 'react';
-import { fabric } from 'fabric';
+import { useEffect } from 'react';
+import type { fabric } from 'fabric';
+import { useCanvas } from '../context/CanvasContext';
 import { useInteractionStore } from '../store/interactionStore';
-import { useHistory } from './useHistory';
-import { generateShapeId } from '../shapes/serialization';
-import { SHAPE_CONSTRAINTS } from '../types';
+import { bringForward, bringToFront, sendBackward, sendToBack } from '../utils/zOrder';
+import { SHAPE_CONSTRAINTS, type ToolMode } from '../types';
+
+/** Single-key tool shortcuts (Excalidraw-style), shown in toolbar tooltips. */
+export const SHORTCUT_KEYS: Partial<Record<ToolMode, string>> = {
+  select: 'V',
+  pan: 'H',
+  rectangle: 'R',
+  circle: 'O',
+  arrow: 'A',
+  line: 'L',
+  text: 'T',
+  pen: 'P',
+  sticky: 'N',
+};
+
+const TOOL_BY_KEY: Record<string, ToolMode> = Object.fromEntries(
+  Object.entries(SHORTCUT_KEYS).map(([tool, key]) => [String(key).toLowerCase(), tool as ToolMode])
+);
+
+/** True when a key event belongs to a text field rather than the board. */
+export function isEditableTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el || !el.tagName) return false;
+  return el.isContentEditable || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT';
+}
+
+export function isEditingText(canvas: fabric.Canvas | null): boolean {
+  return !!(canvas?.getActiveObject() as (fabric.Object & { isEditing?: boolean }) | undefined)?.isEditing;
+}
 
 /**
- * Handles keyboard shortcuts for canvas operations
+ * Board shortcuts. Listens on window and ignores keys typed into inputs, textareas,
+ * contenteditable elements and text being edited on the canvas.
  */
 export function useKeyboardShortcuts(canvas: fabric.Canvas | null) {
-  const { selectedIds, setSelectedIds } = useInteractionStore();
-  const { undo, redo, canUndo, canRedo } = useHistory();
+  const {
+    catalog,
+    readOnly,
+    undo,
+    redo,
+    zoomIn,
+    zoomOut,
+    resetZoom,
+    zoomToFit,
+    duplicateSelection,
+    deleteSelection,
+    selectAll,
+  } = useCanvas();
+  const setActiveTool = useInteractionStore((s) => s.setActiveTool);
 
-  // Delete selected objects
-  const deleteSelected = useCallback(() => {
-    if (!canvas) return;
-
-    const activeObject = canvas.getActiveObject();
-    if (!activeObject) return;
-
-    if (activeObject instanceof fabric.ActiveSelection) {
-      activeObject.forEachObject((obj) => canvas.remove(obj));
-    } else {
-      canvas.remove(activeObject);
-    }
-
-    canvas.discardActiveObject();
-    canvas.renderAll();
-    setSelectedIds([]);
-  }, [canvas, setSelectedIds]);
-
-  // Duplicate selected objects
-  const duplicateSelected = useCallback(() => {
-    if (!canvas) return;
-
-    const activeObject = canvas.getActiveObject();
-    if (!activeObject) return;
-
-    const offset = 20;
-
-    if (activeObject instanceof fabric.ActiveSelection) {
-      const clonedObjects: fabric.Object[] = [];
-
-      activeObject.forEachObject((obj) => {
-        obj.clone((cloned: fabric.Object) => {
-          cloned.set({
-            left: (cloned.left || 0) + offset,
-            top: (cloned.top || 0) + offset,
-          });
-          (cloned as fabric.Object & { id: string }).id = generateShapeId();
-          canvas.add(cloned);
-          clonedObjects.push(cloned);
-        });
-      });
-
-      canvas.discardActiveObject();
-
-      // Select the cloned objects
-      if (clonedObjects.length > 0) {
-        const selection = new fabric.ActiveSelection(clonedObjects, { canvas });
-        canvas.setActiveObject(selection);
-        const ids = clonedObjects.map(
-          (obj) => (obj as fabric.Object & { id?: string }).id
-        ).filter(Boolean) as string[];
-        setSelectedIds(ids);
-      }
-    } else {
-      activeObject.clone((cloned: fabric.Object) => {
-        cloned.set({
-          left: (cloned.left || 0) + offset,
-          top: (cloned.top || 0) + offset,
-        });
-        const id = generateShapeId();
-        (cloned as fabric.Object & { id: string }).id = id;
-        canvas.add(cloned);
-        canvas.setActiveObject(cloned);
-        setSelectedIds([id]);
-      });
-    }
-
-    canvas.renderAll();
-  }, [canvas, setSelectedIds]);
-
-  // Nudge selected objects with arrow keys
-  const nudgeSelected = useCallback((dx: number, dy: number) => {
-    if (!canvas) return;
-
-    const activeObject = canvas.getActiveObject();
-    if (!activeObject) return;
-
-    activeObject.set({
-      left: (activeObject.left || 0) + dx,
-      top: (activeObject.top || 0) + dy,
-    });
-    activeObject.setCoords();
-    canvas.renderAll();
-  }, [canvas]);
-
-  // Keyboard event handler
   useEffect(() => {
     if (!canvas) return;
 
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Don't handle shortcuts when typing in an input
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+    const nudge = (dx: number, dy: number) => {
+      const target = canvas.getActiveObject();
+      if (!target) return;
+      target.set({ left: (target.left || 0) + dx, top: (target.top || 0) + dy });
+      target.setCoords();
+      canvas.fire('object:moving', { target });
+      canvas.fire('object:modified', { target });
+      canvas.requestRenderAll();
+    };
+
+    const run = (e: KeyboardEvent, action: () => void) => {
+      e.preventDefault();
+      action();
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isEditableTarget(e.target) || isEditingText(canvas)) return;
+      const mod = e.ctrlKey || e.metaKey;
+
+      // Viewport (also in read-only mode)
+      if (mod && (e.key === '=' || e.key === '+')) return run(e, zoomIn);
+      if (mod && (e.key === '-' || e.key === '_')) return run(e, zoomOut);
+      if (mod && e.key === '0') return run(e, resetZoom);
+      if (e.shiftKey && e.code === 'Digit1') return run(e, zoomToFit);
+      if (readOnly) return;
+
+      if (mod) {
+        const key = e.key.toLowerCase();
+        if (key === 'z' && !e.shiftKey) return run(e, undo);
+        if (key === 'y' || (key === 'z' && e.shiftKey)) return run(e, redo);
+        if (key === 'd') return run(e, duplicateSelection);
+        if (key === 'a') return run(e, selectAll);
+        if (e.code === 'BracketRight') return run(e, () => (e.shiftKey ? bringToFront : bringForward)(canvas));
+        if (e.code === 'BracketLeft') return run(e, () => (e.shiftKey ? sendToBack : sendBackward)(canvas));
         return;
       }
+      if (e.altKey) return;
 
-      // Also skip if editing text on canvas
-      const activeObject = canvas.getActiveObject();
-      if (activeObject && (activeObject as fabric.Object & { isEditing?: boolean }).isEditing) {
-        return;
-      }
-
-      const nudgeAmount = e.shiftKey
-        ? SHAPE_CONSTRAINTS.nudgeAmountShift
-        : SHAPE_CONSTRAINTS.nudgeAmount;
-
-      // Delete/Backspace - delete selected
-      if (e.key === 'Delete' || e.key === 'Backspace') {
-        e.preventDefault();
-        deleteSelected();
-        return;
-      }
-
-      // Ctrl/Cmd + D - duplicate
-      if ((e.ctrlKey || e.metaKey) && e.key === 'd') {
-        e.preventDefault();
-        duplicateSelected();
-        return;
-      }
-
-      // Ctrl/Cmd + Z - undo
-      if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) {
-        e.preventDefault();
-        if (canUndo) undo();
-        return;
-      }
-
-      // Ctrl/Cmd + Shift + Z or Ctrl/Cmd + Y - redo
-      if ((e.ctrlKey || e.metaKey) && (e.key === 'y' || (e.key === 'z' && e.shiftKey))) {
-        e.preventDefault();
-        if (canRedo) redo();
-        return;
-      }
-
-      // Arrow keys - nudge selected
+      const step = e.shiftKey ? SHAPE_CONSTRAINTS.nudgeAmountShift : SHAPE_CONSTRAINTS.nudgeAmount;
       switch (e.key) {
+        case 'Delete':
+        case 'Backspace':
+          return run(e, deleteSelection);
+        case 'Escape':
+          canvas.discardActiveObject();
+          canvas.requestRenderAll();
+          return setActiveTool('select');
         case 'ArrowUp':
-          e.preventDefault();
-          nudgeSelected(0, -nudgeAmount);
-          break;
+          return run(e, () => nudge(0, -step));
         case 'ArrowDown':
-          e.preventDefault();
-          nudgeSelected(0, nudgeAmount);
-          break;
+          return run(e, () => nudge(0, step));
         case 'ArrowLeft':
-          e.preventDefault();
-          nudgeSelected(-nudgeAmount, 0);
-          break;
+          return run(e, () => nudge(-step, 0));
         case 'ArrowRight':
-          e.preventDefault();
-          nudgeSelected(nudgeAmount, 0);
-          break;
+          return run(e, () => nudge(step, 0));
+      }
+
+      const tool = TOOL_BY_KEY[e.key.toLowerCase()];
+      if (tool && (tool === 'select' || tool === 'pan' || catalog.shapes.some((s) => s.type === tool))) {
+        run(e, () => setActiveTool(tool));
       }
     };
 
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [canvas, deleteSelected, duplicateSelected, nudgeSelected, undo, redo, canUndo, canRedo]);
-
-  return {
-    deleteSelected,
-    duplicateSelected,
-    nudgeSelected,
-  };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    canvas, catalog, readOnly, undo, redo, zoomIn, zoomOut, resetZoom, zoomToFit,
+    duplicateSelection, deleteSelection, selectAll, setActiveTool,
+  ]);
 }

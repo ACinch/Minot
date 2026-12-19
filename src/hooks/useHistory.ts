@@ -1,55 +1,17 @@
-import { useCallback } from 'react';
 import { useCanvas } from '../context/CanvasContext';
 import { useInteractionStore } from '../store/interactionStore';
 
+/** Undo/redo of this user's own edits. Undo and redo are reported through onChange like any edit. */
 export function useHistory() {
-  const { canvas, loadData } = useCanvas();
-  const {
-    undo: storeUndo,
-    redo: storeRedo,
-    canUndo,
-    canRedo,
-    history,
-    historyIndex,
-  } = useInteractionStore();
-
-  const undo = useCallback(() => {
-    if (!canvas || !canUndo()) return;
-
-    const action = storeUndo();
-    if (action && action.before) {
-      try {
-        const data = JSON.parse(action.before);
-        canvas.loadFromJSON(data, () => {
-          canvas.renderAll();
-        });
-      } catch (e) {
-        console.error('Failed to undo:', e);
-      }
-    }
-  }, [canvas, canUndo, storeUndo]);
-
-  const redo = useCallback(() => {
-    if (!canvas || !canRedo()) return;
-
-    const action = storeRedo();
-    if (action && action.after) {
-      try {
-        const data = JSON.parse(action.after);
-        canvas.loadFromJSON(data, () => {
-          canvas.renderAll();
-        });
-      } catch (e) {
-        console.error('Failed to redo:', e);
-      }
-    }
-  }, [canvas, canRedo, storeRedo]);
+  const { undo, redo } = useCanvas();
+  const history = useInteractionStore((s) => s.history);
+  const historyIndex = useInteractionStore((s) => s.historyIndex);
 
   return {
     undo,
     redo,
-    canUndo: canUndo(),
-    canRedo: canRedo(),
+    canUndo: historyIndex >= 0,
+    canRedo: historyIndex < history.length - 1,
     historyLength: history.length,
     historyIndex,
   };

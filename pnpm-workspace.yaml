@@ -2,5 +2,9 @@ packages:
   - demo
 
 onlyBuiltDependencies:
-  - canvas
   - esbuild
+
+# Fabric's optional node-canvas is only needed to run Fabric in plain Node. Tests use jsdom with a
+# mocked 2D context, and a half-installed native build breaks jsdom, so keep it out of the graph.
+overrides:
+  canvas: '-'

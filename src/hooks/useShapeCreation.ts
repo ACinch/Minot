@@ -8,10 +8,12 @@ import {
   createLine,
   createArrowShape,
   createText,
+  createSticky,
   type CreateShapeOptions,
 } from '../shapes/factories';
 import type { ShapeType } from '../types';
 
+/** Add shapes from code. They count as user edits (onChange fires). */
 export function useShapeCreation() {
   const { canvas } = useCanvas();
   const { currentStyles, setActiveTool } = useInteractionStore();
@@ -24,9 +26,10 @@ export function useShapeCreation() {
         ...options,
         styles: { ...currentStyles, ...options.styles },
       };
+      const x = options.left ?? 100;
+      const y = options.top ?? 100;
 
       let shape = null;
-
       switch (type) {
         case 'rectangle':
           shape = createRectangle(canvas, shapeOptions);
@@ -40,35 +43,20 @@ export function useShapeCreation() {
         case 'text':
           shape = createText(canvas, shapeOptions);
           break;
+        case 'sticky':
+          shape = createSticky(canvas, options);
+          break;
         case 'line':
-          // Default line coordinates if not provided
-          shape = createLine(
-            canvas,
-            options.left ?? 100,
-            options.top ?? 100,
-            (options.left ?? 100) + (options.width ?? 100),
-            (options.top ?? 100) + (options.height ?? 0),
-            shapeOptions
-          );
+          shape = createLine(canvas, x, y, x + (options.width ?? 100), y + (options.height ?? 0), shapeOptions);
           break;
         case 'arrow':
-          // Default arrow coordinates if not provided
-          shape = createArrowShape(
-            canvas,
-            options.left ?? 100,
-            options.top ?? 100,
-            (options.left ?? 100) + (options.width ?? 100),
-            (options.top ?? 100) + (options.height ?? 0),
-            shapeOptions
-          );
+          shape = createArrowShape(canvas, x, y, x + (options.width ?? 100), y + (options.height ?? 0), shapeOptions);
           break;
         default:
-          console.warn(`Unknown shape type: ${type}`);
+          console.warn(`Minot: addShape does not support ${type}`);
       }
 
-      // Switch back to select mode after creating shape
       setActiveTool('select');
-
       return shape;
     },
     [canvas, currentStyles, setActiveTool]
@@ -77,9 +65,9 @@ export function useShapeCreation() {
   const addShapeAtCenter = useCallback(
     (type: ShapeType, options: CreateShapeOptions = {}) => {
       if (!canvas) return null;
-
-      const centerX = canvas.getWidth() / 2;
-      const centerY = canvas.getHeight() / 2;
+      const inv = canvas.viewportTransform ? canvas.viewportTransform : [1, 0, 0, 1, 0, 0];
+      const centerX = (canvas.getWidth() / 2 - inv[4]) / inv[0];
+      const centerY = (canvas.getHeight() / 2 - inv[5]) / inv[3];
 
       return addShape(type, {
         ...options,

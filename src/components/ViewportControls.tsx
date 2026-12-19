@@ -1,54 +1,44 @@
-import { useCallback } from 'react';
 import { useCanvas } from '../context/CanvasContext';
 
 export interface ViewportControlsProps {
   className?: string;
   style?: React.CSSProperties;
-  minZoom?: number;
-  maxZoom?: number;
-  zoomStep?: number;
 }
 
-export function ViewportControls({
-  className,
-  style,
-  minZoom = 0.1,
-  maxZoom = 5,
-  zoomStep = 0.1,
-}: ViewportControlsProps) {
-  const { viewport, setViewport } = useCanvas();
+const buttonStyle: React.CSSProperties = {
+  minWidth: '28px',
+  height: '28px',
+  padding: '0 6px',
+  color: 'var(--toolbar-button-color, inherit)',
+  backgroundColor: 'var(--toolbar-button-bg, transparent)',
+  border: 'var(--toolbar-border, 1px solid #e0e0e0)',
+  borderRadius: 'var(--toolbar-button-radius, 6px)',
+  cursor: 'pointer',
+};
 
-  const zoomIn = useCallback(() => {
-    setViewport({ zoom: Math.min(viewport.zoom + zoomStep, maxZoom) });
-  }, [viewport.zoom, zoomStep, maxZoom, setViewport]);
-
-  const zoomOut = useCallback(() => {
-    setViewport({ zoom: Math.max(viewport.zoom - zoomStep, minZoom) });
-  }, [viewport.zoom, zoomStep, minZoom, setViewport]);
-
-  const resetViewport = useCallback(() => {
-    setViewport({ zoom: 1, panX: 0, panY: 0 });
-  }, [setViewport]);
-
-  const zoomToFit = useCallback(() => {
-    // This will be implemented to fit all content in view
-    // For now just reset
-    resetViewport();
-  }, [resetViewport]);
+/** Zoom out / zoom level (click to reset) / zoom in / zoom to fit. Shown in read-only mode too. */
+export function ViewportControls({ className, style }: ViewportControlsProps) {
+  const { viewport, labels, zoomIn, zoomOut, resetZoom, zoomToFit } = useCanvas();
 
   return (
-    <div className={className} style={{ display: 'flex', gap: '4px', ...style }}>
-      <button onClick={zoomOut} title="Zoom Out" aria-label="Zoom Out">
+    <div className={className} style={{ display: 'flex', gap: '4px', alignItems: 'center', ...style }}>
+      <button type="button" style={buttonStyle} onClick={zoomOut} title={labels.zoomOut} aria-label={labels.zoomOut}>
         −
       </button>
-      <span style={{ minWidth: '50px', textAlign: 'center' }}>
+      <button
+        type="button"
+        style={{ ...buttonStyle, minWidth: '56px' }}
+        onClick={resetZoom}
+        title={labels.resetZoom}
+        aria-label={labels.resetZoom}
+      >
         {Math.round(viewport.zoom * 100)}%
-      </span>
-      <button onClick={zoomIn} title="Zoom In" aria-label="Zoom In">
+      </button>
+      <button type="button" style={buttonStyle} onClick={zoomIn} title={labels.zoomIn} aria-label={labels.zoomIn}>
         +
       </button>
-      <button onClick={resetViewport} title="Reset View" aria-label="Reset View">
-        ⟲
+      <button type="button" style={buttonStyle} onClick={zoomToFit} title={labels.zoomToFit} aria-label={labels.zoomToFit}>
+        ⤢
       </button>
     </div>
   );
